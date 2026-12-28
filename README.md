@@ -10,6 +10,7 @@ Five [Windhawk](https://windhawk.net) mods that give Windows 10 a blurred, glass
 | [Translucent Windows for Windows 10](mods/translucent-windows-w10.wh.cpp) | Glass folder windows, desktop menus, Notepad and classic Windows dialogs | 2.8 |
 | [Windows Animations + Windows 11 style](mods/windows-animations-local.wh.cpp) | Smooth opening, closing, minimising and restoring | 1.3.8 |
 
+
 ## Before you start
 
 - Made and tested on **one PC with Windows 10 22H2 (build 19045)**. Other versions are untested. These are not for Windows 11.
@@ -32,6 +33,18 @@ If something looks wrong, switch the mod off in Windhawk and Windows goes back t
 The mods that load into other programs exclude common game folders and anti-cheat programs. That list cannot cover every
 game, and nobody here can promise how an anti-cheat will react. Add your game to the exclusions in Windhawk, or close
 Windhawk before playing, if you want to be sure.
+
+## Optional extras
+
+For the same setup as mine, also install these from **Explore** in Windhawk. They are not part of this repository.
+
+- **Dark Mode for Notepad** by m417z
+- **Taskbar auto-hide speed** by m417z (show animation curve: Ease-out, frame rate: 240)
+- **Middle click to close on the taskbar** by m417z
+- **Taskbar Volume Control** by m417z
+- **Alt+Tab per monitor** by L3r0y
+
+Also turn on "Automatically hide the taskbar" in Settings > Personalization > Taskbar.
 
 ## Credits
 
