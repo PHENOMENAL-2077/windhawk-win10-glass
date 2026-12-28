@@ -10,6 +10,10 @@ Five [Windhawk](https://windhawk.net) mods that give Windows 10 a blurred, glass
 | [Translucent Windows for Windows 10](mods/translucent-windows-w10.wh.cpp) | Glass folder windows, desktop menus, Notepad and classic Windows dialogs | 2.8 |
 | [Windows Animations + Windows 11 style](mods/windows-animations-local.wh.cpp) | Smooth opening, closing, minimising and restoring | 1.3.8 |
 
+## Preview
+
+![Glass taskbar, Start menu and folders on Windows 10](demo.gif)
+
 
 ## Before you start
 
