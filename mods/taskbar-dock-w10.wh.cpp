@@ -2,7 +2,7 @@
 // @id              taskbar-dock-w10
 // @name            Taskbar Dock for Windows 10
 // @description     Windows 11-style blurred taskbar with centred, larger, sharp icons and dock hover animation, for the Windows 10 taskbar
-// @version         2.6
+// @version         2.7
 // @author          Phenomenal
 // @license         MIT
 // @include         explorer.exe
@@ -233,6 +233,7 @@ struct Icon {
     int tries = 0;
     double again = 0;
     bool ran = false;              // it was looked for again after the program had started
+    bool folder = false;           // File Explorer
 };
 struct Need {  // a small icon whose sharp version is wanted
     size_t key;
@@ -709,6 +710,12 @@ const Image& SourceOf(Slot& o, std::shared_ptr<Icon>& keep) {
     return o.native;
 }
 
+bool IsFolder(const Slot& o) {
+    std::lock_guard lock(g_mutex);
+    auto it = g_icons.find(o.key);
+    return it != g_icons.end() && it->second->folder;
+}
+
 void Compose(List* l, HDC target) {
     if (!l->out.Size(l->native.w, l->native.h)) return;
     Dib& d = l->out;
@@ -738,8 +745,10 @@ void Compose(List* l, HDC target) {
         }
         if (o.badge.w) Blit(d, o.badge, (int)lround(fx + n) + o.badgeAt.x - o.badge.w, (int)lround(fy + n) + o.badgeAt.y - o.badge.h);
         if (o.line) {
-            int lw = (int)lround((g_set.rounded ? (o.line == 2 ? 16 : 6) : (o.btn.right - o.btn.left) / s) * s), lh = (int)lround(3 * s);
-            DWORD c = o.line == 2 ? Accent() : 0xC88D8D8D;  // premultiplied light grey
+            // the folder picture is blue at the bottom; a wide blue line below it looks like an outline around it
+            const bool active = o.line == 2 && !(g_set.rounded && IsFolder(o));
+            int lw = (int)lround((g_set.rounded ? (active ? 16 : 6) : (o.btn.right - o.btn.left) / s) * s), lh = (int)lround(3 * s);
+            DWORD c = active ? Accent() : 0xC88D8D8D;  // premultiplied light grey
             int lx = (int)lround(cx - lw / 2.0);
             Fill(d, lx, H - lh, lx + lw, H, lh / 2.0, [&](int) { return c; });
         }
@@ -1592,6 +1601,10 @@ DWORD WINAPI Worker(void*) {
                 ic->tries = known != g_icons.end() ? known->second->tries + 1 : 1;
                 ic->again = Now() + 4 * ic->tries;
                 ic->ran = known != g_icons.end() && known->second->ran;
+                std::wstring name = id.empty() ? m.from : id;
+                for (wchar_t& c : name) c = towlower(c);
+                ic->folder = name.find(L"microsoft.windows.explorer") != std::wstring::npos || name.find(L"\\explorer.exe") != std::wstring::npos ||
+                             name.find(L"file explorer.lnk") != std::wstring::npos || (id.empty() && known != g_icons.end() && known->second->folder);
                 if (!ic->sharp && ic->tries < 5) retry = std::min<DWORD>(retry, 4000 * ic->tries + 200);
                 g_icons[n.key] = ic;
                 done.insert(n.key);
