@@ -2,7 +2,7 @@
 // @id              translucent-windows-w10
 // @name            Translucent Windows for Windows 10
 // @description     Blurred, translucent windows and menus with the Windows 11 look, adjusted for Windows 10
-// @version         2.8
+// @version         2.10
 // @author          Undisputed00x
 // @github          https://github.com/Undisputed00x
 // @include         explorer.exe
@@ -5809,8 +5809,9 @@ static BOOL CALLBACK LightenChild(HWND h, LPARAM)
 extern BOOL g_waitForPaint;
 constexpr UINT_PTR kFolderReady = 0x7E01, kFolderMotion = 0x7E02;
 static HANDLE g_folderTimers = CreateTimerQueue();
-struct FolderState { DWORD shown; INT ready; DWORD renewed; BOOL pending; BOOL drag; };
+struct FolderState { DWORD shown; INT ready; double renewed; BOOL pending; BOOL drag; BOOL watching; BOOL stopped; };
 constexpr UINT_PTR kFolderBlur = 0x7E03;
+constexpr UINT_PTR kFolderLate = 0x7E07;
 static FolderState* StateOf(HWND h) { return (FolderState*)GetPropW(h, L"TranslucentW10Folder"); }
 static VOID SetCloak(HWND h, BOOL on) { DwmSetWindowAttribute(h, DWMWA_CLOAK, &on, sizeof(on)); }
 static VOID SetMotion(HWND h, BOOL on) { BOOL off = !on; DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off, sizeof(off)); }
@@ -5832,7 +5833,7 @@ static BOOL FolderDrawn(HWND h)
 }
 // Windows 10 works out the blur only where something is redrawn. With a changing picture behind the window, a row
 // that was hovered then shows another moment of it than the rest: a bar. So the whole blur is renewed along with
-// every redraw, at most 30 times a second. A tint that differs by one step makes Windows do it.
+// every redraw. A tint that differs by one step makes Windows do it.
 static VOID RenewBlur(HWND h)
 {
     static thread_local DWORD step;
@@ -5846,14 +5847,79 @@ static VOID RenewBlur(HWND h)
     data.cbData = sizeof(policy);
     SetWindowCompositionAttribute(h, &data);
 }
+static double FolderClock()
+{
+    static const double ms = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f.QuadPart / 1000.0; }();
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return t.QuadPart / ms;
+}
+// At once, so that the part alone is never seen, and once more for what is drawn right after this.
+static VOID RenewFolder(HWND h, FolderState* st)
+{
+    if (st->drag) return;
+    const double now = FolderClock();
+    if (now - st->renewed >= 33) st->renewed = now, RenewBlur(h);
+    if (!st->pending) st->pending = SetTimer(h, kFolderBlur, 33, nullptr) != 0;
+}
 static VOID FolderPainted(HWND part)
 {
     const HWND h = part ? GetAncestor(part, GA_ROOT) : nullptr;
     FolderState* st = h ? StateOf(h) : nullptr;
-    if (!st || st->drag || st->pending || GetWindowThreadProcessId(h, nullptr) != GetCurrentThreadId()) return;
-    const DWORD now = GetTickCount();
-    if (now - st->renewed >= 33) st->renewed = now, RenewBlur(h);
-    st->pending = SetTimer(h, kFolderBlur, 40, nullptr) != 0;  // once more for what is drawn right after this
+    if (st && GetWindowThreadProcessId(h, nullptr) == GetCurrentThreadId()) RenewFolder(h, st);
+}
+// The same happens without any redraw of the folder when something in front of it goes away: the taskbar sliding out,
+// a tooltip, a menu, another window. Windows reports those.
+static thread_local std::vector<HWND> t_folders;
+static thread_local HWINEVENTHOOK t_events[3];
+static thread_local BOOL t_othersMove;
+static UINT g_stopFolder;
+static VOID CALLBACK SomethingMoved(HWINEVENTHOOK, DWORD event, HWND other, LONG object, LONG child, DWORD, DWORD)
+{
+    const BOOL moves = event == EVENT_SYSTEM_MOVESIZESTART || event == EVENT_SYSTEM_MOVESIZEEND;
+    if (g_settings.Unload || !other) return;
+    if (moves) t_othersMove = event == EVENT_SYSTEM_MOVESIZESTART;
+    else if (object != OBJID_WINDOW || child) return;
+    else if (event == EVENT_OBJECT_LOCATIONCHANGE)
+    {
+        if (!IsWindowClass(other, L"Shell_TrayWnd") && !IsWindowClass(other, L"Shell_SecondaryTrayWnd")) return;
+    }
+    else if (GetAncestor(other, GA_PARENT) != GetDesktopWindow()) return;
+    for (HWND h : t_folders)
+    {
+        FolderState* st = StateOf(h);
+        if (!st || h == other || !IsWindowVisible(h) || IsIconic(h)) continue;
+        RECT a, b, both;
+        if (event != EVENT_OBJECT_LOCATIONCHANGE && !moves && GetWindowRect(h, &a) && GetWindowRect(other, &b) && !IntersectRect(&both, &a, &b)) continue;
+        if (event == EVENT_OBJECT_LOCATIONCHANGE)
+        {
+            // the bar slides: now and then on the way, and when it has arrived
+            if (!st->drag && FolderClock() - st->renewed >= 100) st->renewed = FolderClock(), RenewBlur(h);
+            SetTimer(h, kFolderLate, 50, nullptr);
+            continue;
+        }
+        RenewFolder(h, st);
+        if (event == EVENT_OBJECT_HIDE) SetTimer(h, kFolderLate, 280, nullptr);  // windows fade out after they are hidden
+    }
+}
+static VOID WatchOthers(HWND h)
+{
+    if (std::find(t_folders.begin(), t_folders.end(), h) != t_folders.end()) return;
+    t_folders.push_back(h);
+    if (t_events[0]) return;
+    constexpr DWORD how = WINEVENT_OUTOFCONTEXT;
+    t_events[0] = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, nullptr, SomethingMoved, 0, 0, how);
+    t_events[1] = SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, nullptr, SomethingMoved, 0, 0, how);
+    DWORD pid = 0;
+    const HWND bar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (const DWORD tid = bar ? GetWindowThreadProcessId(bar, &pid) : 0)
+        t_events[2] = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr, SomethingMoved, pid, tid, how);
+}
+static VOID LeaveOthers(HWND h)
+{
+    std::erase(t_folders, h);
+    if (!t_folders.empty()) return;
+    for (HWINEVENTHOOK& e : t_events) if (e) UnhookWinEvent(e), e = nullptr;
 }
 static decltype(&EndPaint) EndPaint_orig = nullptr;
 static BOOL WINAPI HookedEndPaint(HWND h, const PAINTSTRUCT* ps)
@@ -5867,6 +5933,14 @@ static LRESULT CALLBACK FolderProc(HWND h, UINT m, WPARAM w, LPARAM l, DWORD_PTR
 {
     FolderState* st = StateOf(h);
     if (!st) return DefSubclassProc(h, m, w, l);
+    if (m == g_stopFolder)
+    {
+        LeaveOthers(h);
+        KillTimer(h, kFolderLate);
+        st->stopped = TRUE;
+        return 0;
+    }
+    if (!st->stopped && !st->watching) st->watching = TRUE, WatchOthers(h);
     switch (m)
     {
         case WM_WINDOWPOSCHANGED:
@@ -5894,7 +5968,15 @@ static LRESULT CALLBACK FolderProc(HWND h, UINT m, WPARAM w, LPARAM l, DWORD_PTR
             {
                 KillTimer(h, kFolderBlur);
                 st->pending = FALSE;
-                if (!st->drag) st->renewed = GetTickCount(), RenewBlur(h);
+                if (!st->drag) st->renewed = FolderClock(), RenewBlur(h);
+                // another window is being dragged, maybe across this one
+                if (!st->drag && t_othersMove && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) && !IsIconic(h)) st->pending = SetTimer(h, kFolderBlur, 30, nullptr) != 0;
+                return 0;
+            }
+            if (w == kFolderLate)
+            {
+                KillTimer(h, kFolderLate);
+                if (!st->drag) st->renewed = FolderClock(), RenewBlur(h);
                 return 0;
             }
             if (w == kFolderMotion)
@@ -5917,6 +5999,7 @@ static LRESULT CALLBACK FolderProc(HWND h, UINT m, WPARAM w, LPARAM l, DWORD_PTR
             }
             break;
         case WM_NCDESTROY:
+            LeaveOthers(h);
             RemovePropW(h, L"TranslucentW10Folder");
             RemovePropW(h, L"TranslucentW10Min");
             delete st;
@@ -5930,6 +6013,7 @@ VOID WatchFolder(HWND h, BOOL isNew)
     auto* st = new FolderState{};
     if (!isNew) st->shown = 1;
     if (!isNew) EnumChildWindows(h, FindRibbon, TRUE);
+    if (!g_stopFolder) g_stopFolder = RegisterWindowMessageW(L"TranslucentW10StopFolder");
     SetPropW(h, L"TranslucentW10Folder", (HANDLE)st);
     if (!WindhawkUtils::SetWindowSubclassFromAnyThread(h, FolderProc, 0))
     {
@@ -5951,6 +6035,7 @@ static BOOL CALLBACK StopFolderProc(HWND h, LPARAM)
     GetWindowThreadProcessId(h, &pid);
     FolderState* st = pid == GetCurrentProcessId() ? StateOf(h) : nullptr;
     if (!st) return TRUE;
+    SendMessageW(h, g_stopFolder, 0, 0);  // what belongs to its thread has to be ended there
     WindhawkUtils::RemoveWindowSubclassFromAnyThread(h, FolderProc);
     LightenChild(h, 0);
     EnumChildWindows(h, LightenChild, 0);

@@ -2,7 +2,7 @@
 // @id              taskbar-dock-w10
 // @name            Taskbar Dock for Windows 10
 // @description     Windows 11-style blurred taskbar with centred, larger, sharp icons and dock hover animation, for the Windows 10 taskbar
-// @version         2.7
+// @version         2.14
 // @author          Phenomenal
 // @license         MIT
 // @include         explorer.exe
@@ -233,7 +233,6 @@ struct Icon {
     int tries = 0;
     double again = 0;
     bool ran = false;              // it was looked for again after the program had started
-    bool folder = false;           // File Explorer
 };
 struct Need {  // a small icon whose sharp version is wanted
     size_t key;
@@ -326,6 +325,10 @@ constexpr DWORD kPreviewGlass = 0xA60C0C0C;  // premultiplied
 DWORD Accent();
 constexpr DWORD kPreviewLight = 0xB4323232;   // the one pointed at, and the active one
 bool GlassPreview(DWORD* px, int n, bool whole, DWORD glass = kPreviewGlass, DWORD light = kPreviewLight) {
+    // Windows draws a soft black shadow around the previews of a clicked button. On glass it looks like an outline.
+    if (glass == kPreviewGlass)
+        for (int i = 0; i < n; i++)
+            if (const DWORD c = px[i]; c && c >> 24 < 0xC0 && std::max({c >> 16 & 255, c >> 8 & 255, c & 255}) * 8 <= c >> 24) px[i] = 0;
     // the colours that fill whole previews
     DWORD top[8]{};
     int count[8]{}, seen = 0;
@@ -344,12 +347,12 @@ bool GlassPreview(DWORD* px, int n, bool whole, DWORD glass = kPreviewGlass, DWO
     for (int i = 0; i < n; i += 7) for (int k = 0; k < 8; k++) if (px[i] && px[i] == top[k]) { count[k]++; break; }
     DWORD block[8];
     int blocks = 0;
-    // Windows paints them all a little see-through. A solid colour is part of an icon, however large it is.
-    const bool clear = g_previewColour && g_previewColour >> 24 < 0xF0;
+    // In the hidden icons menu Windows paints them all a little see-through, and a solid colour is part of an icon. In the
+    // previews the active or chosen one can be solid too.
+    const bool icons = glass != kPreviewGlass;
     for (int k = 0; k < 8; k++) {
         if (count[k] * 25 <= seen || top[k] == glass || top[k] == light || top[k] == 0xFFFFFFFF) continue;
-        if (top[k] >> 24 >= 0xF0 && (clear || glass != kPreviewGlass)) continue;
-        if (top[k] >> 24 < 0x80) continue;  // a shadow
+        if (icons && (top[k] >> 24 >= 0xF0 || top[k] >> 24 < 0x80)) continue;
         block[blocks++] = top[k];
     }
     if (!blocks) return false;
@@ -409,6 +412,9 @@ BitBlt_t BitBlt_Orig;
 std::atomic<HWND> g_overflow;
 constexpr DWORD kTrayGlass = 0x4C0C0C0C, kTrayLight = 0x66303030;
 void BlurOverflow(HWND h, bool on);
+void RenewBar(HWND h, bool rest);
+void WholeWindow(HWND h);
+bool IsTray(HWND h);
 bool OnGlass(HWND h) {
     if (!h) return false;
     if (h == g_preview || h == g_overflow) return true;
@@ -451,7 +457,13 @@ using EndPaint_t = decltype(&EndPaint);
 EndPaint_t EndPaint_Orig;
 BOOL WINAPI EndPaint_Hook(HWND h, const PAINTSTRUCT* ps) {
     if (t_cap.list && t_cap.list->wnd == h && ps && ps->hdc == t_cap.dc) return TRUE;
-    return EndPaint_Orig(h, ps);
+    const BOOL done = EndPaint_Orig(h, ps);
+    // the clock, the Start button, the icons beside the clock and the hidden icons
+    if (const HWND root = h && !g_unloading ? GetAncestor(h, GA_ROOT) : nullptr) {
+        if (root == g_overflow) WholeWindow(root);
+        else if (IsTray(root) && GetWindowThreadProcessId(root, nullptr) == GetCurrentThreadId()) RenewBar(root, false);
+    }
+    return done;
 }
 
 // Returns true if this was a button icon (or its badge) and must not be drawn.
@@ -588,6 +600,13 @@ bool Analyse(List* l) {
         // No plate behind the active button (accent colour) or the one under the pointer (white): the icon grows instead.
         // Progress (green, yellow, red) and flashing (orange) keep their own colours.
         for (DWORD& c : o.cols) c = PlainBack(c, accent) ? 0 : c;
+        // a sliver at the edge is only what is left of the button's border (progress starts at the left)
+        for (size_t x = 0, n = o.cols.size(); x < n;) {
+            size_t e = x;
+            while (e < n && o.cols[e]) e++;
+            if (x > 4 * s && e - x <= 4 * s) std::fill(o.cols.begin() + x, o.cols.begin() + e, 0);
+            x = e + 1;
+        }
         // carry the motion over: the button in the same place first (two apps can share one picture),
         // otherwise the same picture somewhere else
         Slot* from = nullptr;
@@ -710,12 +729,6 @@ const Image& SourceOf(Slot& o, std::shared_ptr<Icon>& keep) {
     return o.native;
 }
 
-bool IsFolder(const Slot& o) {
-    std::lock_guard lock(g_mutex);
-    auto it = g_icons.find(o.key);
-    return it != g_icons.end() && it->second->folder;
-}
-
 void Compose(List* l, HDC target) {
     if (!l->out.Size(l->native.w, l->native.h)) return;
     Dib& d = l->out;
@@ -745,10 +758,8 @@ void Compose(List* l, HDC target) {
         }
         if (o.badge.w) Blit(d, o.badge, (int)lround(fx + n) + o.badgeAt.x - o.badge.w, (int)lround(fy + n) + o.badgeAt.y - o.badge.h);
         if (o.line) {
-            // the folder picture is blue at the bottom; a wide blue line below it looks like an outline around it
-            const bool active = o.line == 2 && !(g_set.rounded && IsFolder(o));
-            int lw = (int)lround((g_set.rounded ? (active ? 16 : 6) : (o.btn.right - o.btn.left) / s) * s), lh = (int)lround(3 * s);
-            DWORD c = active ? Accent() : 0xC88D8D8D;  // premultiplied light grey
+            int lw = (int)lround((g_set.rounded ? (o.line == 2 ? 16 : 6) : (o.btn.right - o.btn.left) / s) * s), lh = (int)lround(3 * s);
+            DWORD c = o.line == 2 ? Accent() : 0xC88D8D8D;  // premultiplied light grey
             int lx = (int)lround(cx - lw / 2.0);
             Fill(d, lx, H - lh, lx + lw, H, lh / 2.0, [&](int) { return c; });
         }
@@ -838,6 +849,7 @@ LRESULT CALLBACK ListProc(HWND h, UINT m, WPARAM w, LPARAM lp, DWORD_PTR) {
             HDC dc = GetDC(h);
             Compose(l, dc);
             ReleaseDC(h, dc);
+            RenewBar(GetAncestor(h, GA_ROOT), false);
         }
         l->animating = more;
         if (more) SetEvent(g_animEvent);
@@ -881,6 +893,7 @@ LRESULT CALLBACK ListProc(HWND h, UINT m, WPARAM w, LPARAM lp, DWORD_PTR) {
                 AskWorker(l);
             }
             EndPaint_Orig(h, &ps);
+            RenewBar(GetAncestor(h, GA_ROOT), false);
             return 0;
         }
         case WM_MOUSEMOVE:
@@ -955,6 +968,36 @@ using SetWca_t = BOOL(WINAPI*)(HWND, const WCADATA*);
 SetWca_t SetWca_Orig;
 
 bool InView(HWND h);
+constexpr UINT_PTR kRenewTimer = 0x7D05;
+// Windows works the blur out again only for the part that was drawn, and looks at nothing beside it. A button that was
+// drawn alone then shows as a box, the strip of icons as an edge. So the blur of the whole bar is renewed along with
+// it: a tint that differs by one step makes Windows do that.
+//
+// That call is slow and makes Explorer draw the bar again, so it is made once, when everything has come to rest. While
+// icons move, the bar is copied onto itself instead: no pixel changes, but all of it counts as drawn, at next to no cost.
+void WholeWindow(HWND h) {
+    RECT r;
+    if (!GetWindowRect(h, &r)) return;
+    if (HDC dc = GetDCEx(h, nullptr, DCX_WINDOW | DCX_CACHE)) {
+        BitBlt_Orig(dc, 0, 0, r.right - r.left, r.bottom - r.top, dc, 0, 0, SRCCOPY);
+        ReleaseDC(h, dc);
+    }
+}
+void RenewBar(HWND h, bool rest) {
+    if (g_unloading || (g_set.background != Background::Blur && g_set.background != Background::Acrylic) || !InView(h)) return;
+    static thread_local std::map<HWND, double> renewed;
+    static thread_local DWORD step;
+    if (!rest) {
+        WholeWindow(h);
+        // what Explorer draws in answer to the call must not lead to the next call
+        if (Now() - renewed[h] > 0.15) SetTimer(h, kRenewTimer, 90, nullptr);  // starts again with every drawing
+        return;
+    }
+    ACCENTPOLICY p{g_set.background == Background::Acrylic ? 4 : 3, 0, (g_set.tint >> 24 ? g_set.tint : g_set.tint | 0x01000000) ^ (step ^= 1), 0};
+    WCADATA d{19, &p, sizeof(p)};
+    SetWca_Orig(h, &d);
+    renewed[h] = Now();
+}
 BOOL ApplyBackground(HWND h) {
     // Windows loses a blur that is set while the bar is hidden. A bar that already has it is left alone
     // until it is back; one that never had it gets it when it appears.
@@ -1021,6 +1064,10 @@ LRESULT CALLBACK TrayProc(HWND h, UINT m, WPARAM w, LPARAM lp, DWORD_PTR) {
                     SetTimer(h, kRevealTimer, 250, nullptr);
                 } else if (!in && was) RemovePropW(h, L"TaskbarDockW10_In");
             }
+        } else if (m == WM_TIMER && w == kRenewTimer) {
+            KillTimer(h, kRenewTimer);
+            RenewBar(h, true);
+            return 0;
         } else if (m == WM_TIMER && w == kRevealTimer) {
             KillTimer(h, kRevealTimer);
             Wh_Log(L"bar %p back in view: %d", h, InView(h));
@@ -1601,10 +1648,6 @@ DWORD WINAPI Worker(void*) {
                 ic->tries = known != g_icons.end() ? known->second->tries + 1 : 1;
                 ic->again = Now() + 4 * ic->tries;
                 ic->ran = known != g_icons.end() && known->second->ran;
-                std::wstring name = id.empty() ? m.from : id;
-                for (wchar_t& c : name) c = towlower(c);
-                ic->folder = name.find(L"microsoft.windows.explorer") != std::wstring::npos || name.find(L"\\explorer.exe") != std::wstring::npos ||
-                             name.find(L"file explorer.lnk") != std::wstring::npos || (id.empty() && known != g_icons.end() && known->second->folder);
                 if (!ic->sharp && ic->tries < 5) retry = std::min<DWORD>(retry, 4000 * ic->tries + 200);
                 g_icons[n.key] = ic;
                 done.insert(n.key);
@@ -1698,6 +1741,7 @@ void Wh_ModUninit() {
     if (HWND h = g_overflow; h && IsWindow(h)) BlurOverflow(h, false), RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
     EachTray([](HWND h) {
         KillTimer(h, kRevealTimer);
+        KillTimer(h, kRenewTimer);
         WindhawkUtils::RemoveWindowSubclassFromAnyThread(h, TrayProc);
         RemovePropW(h, L"TaskbarDockW10_In");
         RemovePropW(h, L"TaskbarDockW10_Lost");
