@@ -2,7 +2,7 @@
 // @id              taskbar-dock-w10
 // @name            Taskbar Dock for Windows 10
 // @description     Windows 11-style blurred taskbar with centred, larger, sharp icons and dock hover animation, for the Windows 10 taskbar
-// @version         2.5
+// @version         2.6
 // @author          Phenomenal
 // @license         MIT
 // @include         explorer.exe
@@ -23,7 +23,7 @@ the original Windows 10 taskbar.
 * Centred icons that glide when apps open and close.
 * Larger icons drawn from the 256 px originals. The icon under the pointer grows
   smoothly; all the others stay exactly where they are.
-* Rounded hover background and short running lines.
+* No plate behind the active icon or the one under the pointer, and short running lines.
 
 It draws as part of the taskbar itself. There are no overlay windows, input
 hooks or simulated input, and it only runs inside explorer.exe.
@@ -54,7 +54,7 @@ labels, or if this Windows build draws its icons in an unknown way.
 - hoverMs: 180
   $name: Time the icon takes to grow or shrink (ms)
 - roundedButtons: true
-  $name: Rounded button background and short running lines
+  $name: Rounded progress background and short running lines
 */
 // ==/WindhawkModSettings==
 
@@ -519,11 +519,28 @@ int Diff(DWORD a, DWORD b) {
     return m;
 }
 
+// Is this (premultiplied) button background only a highlight, white or in the accent colour?
+bool PlainBack(DWORD c, DWORD accent) {
+    int part[3], want[3], top = 1, low = 255, most = 1;
+    for (int k = 0; k < 3; k++) {
+        part[k] = c >> (8 * k) & 0xFF;
+        want[k] = accent >> (8 * k) & 0xFF;
+        top = std::max(top, part[k]);
+        low = std::min(low, part[k]);
+        most = std::max(most, want[k]);
+    }
+    if (c >> 24 < 8 || (top - low) * 4 <= top) return true;
+    int gap = 0;
+    for (int k = 0; k < 3; k++) gap = std::max(gap, abs(part[k] * 255 / top - want[k] * 255 / most));
+    return gap < 90;
+}
+
 // Turns the captured painting into slots. Returns false if Explorer's drawing should be shown as it is.
 bool Analyse(List* l) {
     double s = Dpi(l->wnd);
     int W = l->native.w, H = l->native.h;
     if (W < H * 2) return false;  // vertical
+    const DWORD accent = Accent();
     std::vector<Drawn*> icons, badges;
     int big = 0;
     for (auto& d : l->drawn) big = std::max<int>(big, d.rc.right - d.rc.left);
@@ -567,17 +584,9 @@ bool Analyse(List* l) {
         o.fill = o.cols[o.cols.size() / 2];
         int bw = o.btn.right - o.btn.left;
         o.line = count < bw * 0.3 ? 0 : count > bw * 0.9 ? 2 : 1;
-        // The active button uses the full accent colour on Windows 10. Windows 11 shows a soft light instead.
-        // Progress (green) and flashing (orange) keep their own colours.
-        if (g_set.rounded && o.line == 2) {
-            DWORD acc = Accent(), top = std::max({(acc >> 16) & 0xFF, (acc >> 8) & 0xFF, acc & 0xFF, (DWORD)1});
-            for (DWORD& c : o.cols) {
-                DWORD ct = std::max({(c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF, (DWORD)1});
-                int gap = 0;
-                for (int k = 0; k < 24; k += 8) gap = std::max(gap, abs((int)(((acc >> k) & 0xFF) * 255 / top) - (int)(((c >> k) & 0xFF) * 255 / ct)));
-                if (gap < 90 || (c >> 24) < 0x40) c = 0x24242424;
-            }
-        }
+        // No plate behind the active button (accent colour) or the one under the pointer (white): the icon grows instead.
+        // Progress (green, yellow, red) and flashing (orange) keep their own colours.
+        for (DWORD& c : o.cols) c = PlainBack(c, accent) ? 0 : c;
         // carry the motion over: the button in the same place first (two apps can share one picture),
         // otherwise the same picture somewhere else
         Slot* from = nullptr;
