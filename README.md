@@ -4,10 +4,10 @@ Five [Windhawk](https://windhawk.net) mods that give Windows 10 a blurred, glass
 
 | Mod | What it does | Version |
 | --- | --- | --- |
-| [Taskbar Dock](mods/taskbar-dock-w10.wh.cpp) | Blurred, centred taskbar with sharp icons that grow under the pointer, glass previews and a glass hidden-icons menu | 2.7 |
+| [Taskbar Dock](mods/taskbar-dock-w10.wh.cpp) | Blurred, centred taskbar with sharp icons that grow under the pointer, glass previews and a glass hidden-icons menu | 2.14 |
 | [Glass Start menu](mods/start-glass-w10.wh.cpp) | Dark glass for the Start menu, search, taskbar right-click lists and notification panel | 1.3 |
 | [Glass menus](mods/menu-glass-w10.wh.cpp) | Dark glass for the standard Windows menus of other programs, such as tray icons. Programs with their own menus stay as they are | 1.0 |
-| [Translucent Windows for Windows 10](mods/translucent-windows-w10.wh.cpp) | Glass folder windows, desktop menus, Notepad and classic Windows dialogs | 2.8 |
+| [Translucent Windows for Windows 10](mods/translucent-windows-w10.wh.cpp) | Glass folder windows, desktop menus, Notepad and classic Windows dialogs | 2.10|
 | [Windows Animations + Windows 11 style](mods/windows-animations-local.wh.cpp) | Smooth opening, closing, minimising and restoring | 1.3.8 |
 
 ## Preview
